@@ -7,7 +7,7 @@ No API audit is needed: since 2 Nov 2026, uploads from unverified API projects c
 ## One-time Google setup
 
 1. [Google Cloud Console](https://console.cloud.google.com/) → create a project → **APIs & Services → Library** → enable **YouTube Data API v3**.
-2. **OAuth consent screen** → External → add scope `https://www.googleapis.com/auth/youtube.upload` → add yourself as a test user → **Publish app → In production**.
+2. **OAuth consent screen** → External → add scopes `youtube.upload` and `youtube.readonly` → add yourself as a test user → **Publish app → In production**.
    Leaving it in *Testing* makes refresh tokens expire every 7 days. You'll see an "unverified app" warning once when signing in; click *Advanced → continue*.
 3. **Credentials → Create credentials → OAuth client ID → Desktop app** → download JSON → save as `client_secret.json` in this folder (git-ignored).
 
@@ -46,8 +46,9 @@ The script holds no secrets, so sessions in other repos can run it straight from
 ```text
 To publish a video to my YouTube channel, use my uploader:
   uv run https://raw.githubusercontent.com/ilrein/youtube-uploader/main/yt_upload.py upload <video> --title "<title>" [--description-file f.txt] [--tags "a,b"] [--thumbnail t.jpg] [--privacy private|unlisted|public] [--publish-at 2026-12-10T15:00Z] [--synthetic]
+  To change the cover of an existing video or Short: ... yt_upload.py set-thumbnail <video_id> <image>
 (If uv is missing: pip install uv, or curl -LsSf https://astral.sh/uv/install.sh | sh)
-Rules: upload as private unless I explicitly say public or give a schedule. Add --synthetic for realistic AI-generated people or scenes. Credentials come from the YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN env vars; never print them. Exit code 2 means auth is missing or expired: stop and tell me. Don't retry quotaExceeded errors. Report the "url" and "studio" links from the JSON output.
+Rules: everything must be automated; never give me manual steps. Shorts covers work via --thumbnail (the script waits for processing). Upload as private unless I explicitly say public or give a schedule. Add --synthetic for realistic AI-generated people or scenes. Credentials come from the YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN env vars; never print them. Exit code 2 means auth is missing or expired: stop and tell me. Don't retry quotaExceeded errors. Report the "url" and "studio" links from the JSON output.
 ```
 
 The environment also needs `raw.githubusercontent.com` reachable (in addition to the Google domains above).
@@ -58,4 +59,5 @@ To revoke access at any time: <https://myaccount.google.com/permissions> → rem
 
 - 100 uploads/day and 100/minute per project; more requires the [audit/quota form](https://support.google.com/youtube/contact/yt_api_form).
 - Custom thumbnails need a phone-verified channel; otherwise the thumbnail step fails but the upload still succeeds.
+- Shorts covers: YouTube ignores a thumbnail set before processing finishes, so with `--thumbnail` the script polls processing status (needs the `youtube.readonly` scope granted by `auth`) and sets it afterwards. This can add a few minutes. A public upload shows the auto-picked frame until then.
 - "Locked as private" in YouTube Studio is a channel-level restriction, not an API one — appeal in Studio.

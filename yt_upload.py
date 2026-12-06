@@ -33,9 +33,11 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
-SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+READ_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"  # to poll processing status (Shorts thumbnails)
+SCOPES = [UPLOAD_SCOPE, READ_SCOPE]
 HERE = Path(__file__).resolve().parent
-CLIENT_SECRET = Path(os.environ.get("YT_CLIENT_SECRET", HERE / "client_secret.json"))
+CLIENT_SECRET = Path(os.environ.get("YT_CLIENT_SECRET_FILE", HERE / "client_secret.json"))
 TOKEN = Path(os.environ.get("YT_TOKEN", HERE / "token.json"))
 
 RETRY_STATUS = {500, 502, 503, 504}
@@ -52,7 +54,7 @@ def env_credentials() -> Credentials | None:
     if not (cid and secret and refresh):
         return None
     creds = Credentials(None, refresh_token=refresh, client_id=cid, client_secret=secret,
-                        token_uri="https://oauth2.googleapis.com/token", scopes=SCOPES)
+                        token_uri="https://oauth2.googleapis.com/token")  # keep whatever scopes were granted
     try:
         creds.refresh(Request())
     except RefreshError as e:
@@ -62,11 +64,14 @@ def env_credentials() -> Credentials | None:
 
 
 def get_credentials(interactive: bool) -> Credentials:
-    if not interactive and (creds := env_credentials()):
+    """interactive=True always runs the browser sign-in (the `auth` command)."""
+    if interactive:
+        return browser_sign_in()
+    if creds := env_credentials():
         return creds
     creds = None
     if TOKEN.exists():
-        creds = Credentials.from_authorized_user_file(str(TOKEN), SCOPES)
+        creds = Credentials.from_authorized_user_file(str(TOKEN))
     if creds and creds.valid:
         return creds
     if creds and creds.expired and creds.refresh_token:
@@ -77,12 +82,13 @@ def get_credentials(interactive: bool) -> Credentials:
         except RefreshError as e:
             log(f"Refresh token rejected ({e}). Re-run `auth`. "
                 "If this happens every ~7 days, your OAuth consent screen is still in Testing mode.")
-            if not interactive:
-                sys.exit(2)
-    if not interactive:
-        log("Not signed in. Locally: uv run yt_upload.py auth. "
-            "In cloud: set YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN (see README).")
-        sys.exit(2)
+            sys.exit(2)
+    log("Not signed in. Locally: uv run yt_upload.py auth. "
+        "In cloud: set YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN (see README).")
+    sys.exit(2)
+
+
+def browser_sign_in() -> Credentials:
     if not CLIENT_SECRET.exists():
         log(f"Missing {CLIENT_SECRET}. Download the OAuth client (Desktop app) JSON from Google Cloud Console.")
         sys.exit(2)
@@ -199,15 +205,60 @@ def cmd_upload(args) -> None:
     }
 
     if args.thumbnail:
-        try:
-            yt.thumbnails().set(videoId=video_id, media_body=MediaFileUpload(args.thumbnail)).execute()
-            out["thumbnail"] = "set"
-        except HttpError as e:
-            # Common cause: channel not phone-verified, so custom thumbnails are disabled.
-            out["thumbnail"] = f"failed: {e.reason}"
-            log(f"Thumbnail failed: {e}")
+        out["processing"] = wait_for_processing(yt, video_id, args.processing_timeout)
+        out["thumbnail"] = set_thumbnail(yt, video_id, args.thumbnail)
 
     print(json.dumps(out))
+
+
+def wait_for_processing(yt, video_id: str, timeout: int) -> str:
+    """Poll until YouTube finishes processing. Shorts ignore thumbnails set before this."""
+    deadline = time.monotonic() + timeout
+    log("Waiting for YouTube to finish processing before setting the thumbnail...")
+    while True:
+        try:
+            items = yt.videos().list(part="processingDetails,status", id=video_id).execute().get("items", [])
+        except HttpError as e:
+            if e.resp.status == 403:
+                # Old token with upload-only access: can't poll, so give processing a fixed head start.
+                log("No read access to poll processing (re-run `auth` to fix); waiting 120s instead.")
+                time.sleep(min(120, timeout))
+                return "unknown (no read access)"
+            raise
+        if items:
+            proc = items[0].get("processingDetails", {}).get("processingStatus")
+            upload = items[0].get("status", {}).get("uploadStatus")
+            if proc == "succeeded" or upload == "processed":
+                return "succeeded"
+            if proc in ("failed", "terminated") or upload in ("failed", "rejected", "deleted"):
+                return f"failed ({proc or upload})"
+        if time.monotonic() > deadline:
+            return "timeout"
+        time.sleep(10)
+
+
+def set_thumbnail(yt, video_id: str, image: str) -> str:
+    for attempt in range(1, 5):
+        try:
+            yt.thumbnails().set(videoId=video_id, media_body=MediaFileUpload(image)).execute()
+            return "set"
+        except HttpError as e:
+            if e.resp.status in RETRY_STATUS and attempt < 4:
+                time.sleep(5 * attempt)
+                continue
+            # 403 forbidden here usually means the channel isn't verified for custom thumbnails.
+            log(f"Thumbnail failed: {e}")
+            return f"failed: {e.reason}"
+    return "failed"
+
+
+def cmd_set_thumbnail(args) -> None:
+    yt = youtube()
+    out = {"id": args.video_id, "processing": wait_for_processing(yt, args.video_id, args.processing_timeout)}
+    out["thumbnail"] = set_thumbnail(yt, args.video_id, args.image)
+    print(json.dumps(out))
+    if out["thumbnail"] != "set":
+        sys.exit(1)
 
 
 def main() -> None:
@@ -230,13 +281,21 @@ def main() -> None:
                    help="default private, so nothing goes public by accident")
     u.add_argument("--publish-at", type=parse_publish_at,
                    help="schedule, e.g. 2026-12-10T15:00 (local) or ...Z; implies private until then")
-    u.add_argument("--thumbnail", help="jpg/png, max 2 MB")
+    u.add_argument("--thumbnail", help="jpg/png; works for Shorts too (set after processing finishes)")
+    u.add_argument("--processing-timeout", type=int, default=900,
+                   help="seconds to wait for processing before setting the thumbnail (default 900)")
     u.add_argument("--language", help="e.g. en")
     u.add_argument("--made-for-kids", action="store_true")
     u.add_argument("--synthetic", action="store_true", help="disclose realistic altered/AI-generated content")
     u.add_argument("--paid-placement", action="store_true", help="video contains paid product placement")
     u.add_argument("--no-notify", action="store_true", help="don't notify subscribers")
     u.set_defaults(func=cmd_upload)
+
+    t = sub.add_parser("set-thumbnail", help="set/replace the thumbnail of an existing video or Short")
+    t.add_argument("video_id")
+    t.add_argument("image")
+    t.add_argument("--processing-timeout", type=int, default=900)
+    t.set_defaults(func=cmd_set_thumbnail)
 
     args = p.parse_args()
     try:
