@@ -1,0 +1,9 @@
+client_secret*.json
+token.json
+.env
+__pycache__/
+.venv/
+*.mp4
+*.mov
+*.mkv
+*.webm

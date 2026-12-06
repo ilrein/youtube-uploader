@@ -1,0 +1,48 @@
+# youtube-uploader
+
+One-file CLI (`yt_upload.py`) that uploads videos to YouTube through the Data API v3. Built so Claude Code (local or cloud sessions) can publish videos unattended.
+
+No API audit is needed: since 2 Nov 2026, uploads from unverified API projects can be public. Default quota is 100 uploads/day per Google Cloud project.
+
+## One-time Google setup
+
+1. [Google Cloud Console](https://console.cloud.google.com/) → create a project → **APIs & Services → Library** → enable **YouTube Data API v3**.
+2. **OAuth consent screen** → External → add scope `https://www.googleapis.com/auth/youtube.upload` → add yourself as a test user → **Publish app → In production**.
+   Leaving it in *Testing* makes refresh tokens expire every 7 days. You'll see an "unverified app" warning once when signing in; click *Advanced → continue*.
+3. **Credentials → Create credentials → OAuth client ID → Desktop app** → download JSON → save as `client_secret.json` in this folder (git-ignored).
+
+## Sign in (local machine, once)
+
+```bash
+uv run yt_upload.py auth
+```
+
+Opens a browser, sign in with the Google account that owns the channel (pick the brand account/channel if asked). Saves `token.json` (git-ignored).
+
+## Upload
+
+```bash
+uv run yt_upload.py upload video.mp4 --title "Title" --description-file desc.txt \
+  --tags "a,b,c" --privacy public --thumbnail thumb.jpg
+```
+
+Useful flags: `--privacy public|unlisted|private` (default **private**), `--publish-at 2026-12-10T15:00` (schedule; local time unless it ends in `Z`), `--synthetic` (AI/altered-content disclosure), `--category 20`, `--language en`, `--no-notify`, `--made-for-kids`, `--paid-placement`.
+
+Prints one JSON line on success: `{"id", "url", "studio", "privacy", "publishAt", "thumbnail"}`. Progress and errors go to stderr. Exit code 2 = auth problem, 1 = API error.
+
+## Cloud sessions (Claude Code on the web)
+
+Cloud sessions can't do the browser sign-in, so they read credentials from env vars instead.
+
+1. Locally, after `auth`: `uv run yt_upload.py export-env` prints `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN`. **These are secrets** — they grant upload access to the channel.
+2. In claude.ai/code, edit the cloud **environment** used for this repo → paste those three lines into its environment variables.
+3. In the same environment, set **network access** so it can reach Google: either *Full*, or custom allowlist with `oauth2.googleapis.com`, `www.googleapis.com`, `youtube.googleapis.com` (plus PyPI, which the default trusted list already includes).
+4. The video file has to exist inside the cloud session: generate or download it there (video files are git-ignored here to keep the repo small; `git add -f` if you really want one committed).
+
+To revoke access at any time: <https://myaccount.google.com/permissions> → remove the app, then re-run `auth` + `export-env`.
+
+## Limits & gotchas
+
+- 100 uploads/day and 100/minute per project; more requires the [audit/quota form](https://support.google.com/youtube/contact/yt_api_form).
+- Custom thumbnails need a phone-verified channel; otherwise the thumbnail step fails but the upload still succeeds.
+- "Locked as private" in YouTube Studio is a channel-level restriction, not an API one — appeal in Studio.
