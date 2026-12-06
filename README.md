@@ -39,6 +39,19 @@ Cloud sessions can't do the browser sign-in, so they read credentials from env v
 3. In the same environment, set **network access** so it can reach Google: either *Full*, or custom allowlist with `oauth2.googleapis.com`, `www.googleapis.com`, `youtube.googleapis.com` (plus PyPI, which the default trusted list already includes).
 4. The video file has to exist inside the cloud session: generate or download it there (video files are git-ignored here to keep the repo small; `git add -f` if you really want one committed).
 
+### Using it from any repo (helper prompt)
+
+The script holds no secrets, so sessions in other repos can run it straight from GitHub. Paste this into a session or a repo's CLAUDE.md:
+
+```text
+To publish a video to my YouTube channel, use my uploader:
+  uv run https://raw.githubusercontent.com/ilrein/youtube-uploader/main/yt_upload.py upload <video> --title "<title>" [--description-file f.txt] [--tags "a,b"] [--thumbnail t.jpg] [--privacy private|unlisted|public] [--publish-at 2026-12-10T15:00Z] [--synthetic]
+(If uv is missing: pip install uv, or curl -LsSf https://astral.sh/uv/install.sh | sh)
+Rules: upload as private unless I explicitly say public or give a schedule. Add --synthetic for realistic AI-generated people or scenes. Credentials come from the YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN env vars; never print them. Exit code 2 means auth is missing or expired: stop and tell me. Don't retry quotaExceeded errors. Report the "url" and "studio" links from the JSON output.
+```
+
+The environment also needs `raw.githubusercontent.com` reachable (in addition to the Google domains above).
+
 To revoke access at any time: <https://myaccount.google.com/permissions> → remove the app, then re-run `auth` + `export-env`.
 
 ## Limits & gotchas
