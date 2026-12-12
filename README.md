@@ -7,7 +7,7 @@ No API audit is needed: since 2 Nov 2026, uploads from unverified API projects c
 ## One-time Google setup
 
 1. [Google Cloud Console](https://console.cloud.google.com/) → create a project → **APIs & Services → Library** → enable **YouTube Data API v3**.
-2. **OAuth consent screen** → External → add scopes `youtube.upload` and `youtube.readonly` → add yourself as a test user → **Publish app → In production**.
+2. **OAuth consent screen** → External → add scopes `youtube.upload`, `youtube.readonly`, `youtube.force-ssl` (for `update`) and `yt-analytics.readonly` → add yourself as a test user → **Publish app → In production**.
    Leaving it in *Testing* makes refresh tokens expire every 7 days. You'll see an "unverified app" warning once when signing in; click *Advanced → continue*.
 3. **Credentials → Create credentials → OAuth client ID → Desktop app** → download JSON → save as `client_secret.json` in this folder (git-ignored).
 
@@ -29,6 +29,16 @@ uv run yt_upload.py upload video.mp4 --title "Title" --description-file desc.txt
 Useful flags: `--privacy public|unlisted|private` (default **private**), `--publish-at 2026-12-10T15:00` (schedule; local time unless it ends in `Z`), `--synthetic` (AI/altered-content disclosure), `--category 20`, `--language en`, `--no-notify`, `--made-for-kids`, `--paid-placement`.
 
 Prints one JSON line on success: `{"id", "url", "studio", "privacy", "publishAt", "thumbnail"}`. Progress and errors go to stderr. Exit code 2 = auth problem, 1 = API error.
+
+## Change a video after upload
+
+```bash
+uv run yt_upload.py update VIDEO_ID --title "New title"          # retitle
+uv run yt_upload.py update VIDEO_ID --publish-at 2026-12-12T16:00Z  # reschedule
+uv run yt_upload.py update VIDEO_ID --unschedule                 # pull a scheduled video, keep it private
+```
+
+Also `--description`, `--description-file`, `--tags`, `--privacy`. Needs the `youtube.force-ssl` scope: tokens made before 12 Dec 2026 lack it, so re-run `auth` and `export-env` once (exit code 2 tells you when).
 
 ## Cloud sessions (Claude Code on the web)
 

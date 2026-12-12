@@ -10,6 +10,7 @@
 
   uv run yt_upload.py auth                      # one-time browser sign-in
   uv run yt_upload.py upload video.mp4 --title "My video" [options]
+  uv run yt_upload.py update VIDEO_ID [--title ...] [--publish-at ...|--unschedule] [--privacy ...]
 
 Prints a JSON result line on success, so it is easy to drive from scripts or Claude.
 """
@@ -35,7 +36,9 @@ from googleapiclient.http import MediaFileUpload
 
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
 READ_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"  # to poll processing status (Shorts thumbnails)
-SCOPES = [UPLOAD_SCOPE, READ_SCOPE]
+EDIT_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"  # `update`: retitle/reschedule/unschedule videos
+ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"  # read retention / viewed-vs-swiped
+SCOPES = [UPLOAD_SCOPE, READ_SCOPE, EDIT_SCOPE, ANALYTICS_SCOPE]
 HERE = Path(__file__).resolve().parent
 CLIENT_SECRET = Path(os.environ.get("YT_CLIENT_SECRET_FILE", HERE / "client_secret.json"))
 TOKEN = Path(os.environ.get("YT_TOKEN", HERE / "token.json"))
@@ -252,6 +255,58 @@ def set_thumbnail(yt, video_id: str, image: str) -> str:
     return "failed"
 
 
+def cmd_update(args) -> None:
+    """Change title/description/tags or the schedule of an existing video (needs the youtube.force-ssl scope)."""
+    yt = youtube()
+    items = yt.videos().list(part="snippet,status", id=args.video_id).execute().get("items", [])
+    if not items:
+        sys.exit(f"No video {args.video_id} on this channel")
+    v = items[0]
+    snippet, status = v["snippet"], v["status"]
+    parts = []
+    if args.title or args.description is not None or args.description_file or args.tags is not None:
+        new = {k: snippet[k] for k in ("title", "categoryId") if k in snippet}
+        for k in ("description", "tags", "defaultLanguage", "defaultAudioLanguage"):
+            if k in snippet:
+                new[k] = snippet[k]
+        if args.title:
+            new["title"] = args.title[:100]
+        if args.description is not None:
+            new["description"] = args.description[:5000]
+        if args.description_file:
+            new["description"] = Path(args.description_file).read_text()[:5000]
+        if args.tags is not None:
+            new["tags"] = [t.strip() for t in args.tags.split(",") if t.strip()]
+        snippet = new
+        parts.append("snippet")
+    if args.publish_at or args.unschedule or args.privacy:
+        new = {k: status[k] for k in ("privacyStatus", "publishAt", "selfDeclaredMadeForKids",
+                                      "containsSyntheticMedia", "embeddable", "license",
+                                      "publicStatsViewable") if k in status}
+        if args.unschedule:
+            new.pop("publishAt", None)
+            new["privacyStatus"] = "private"
+        if args.publish_at:
+            new["privacyStatus"] = "private"  # required by the API for scheduled publishing
+            new["publishAt"] = args.publish_at
+        if args.privacy:
+            new["privacyStatus"] = args.privacy
+            if args.privacy != "private":
+                new.pop("publishAt", None)
+        status = new
+        parts.append("status")
+    if not parts:
+        sys.exit("Nothing to update: pass --title, --description[-file], --tags, --publish-at, --unschedule or --privacy")
+    body = {"id": args.video_id}
+    body.update({p: {"snippet": snippet, "status": status}[p] for p in parts})
+    r = yt.videos().update(part=",".join(parts), body=body).execute()
+    print(json.dumps({"id": args.video_id, "url": f"https://youtu.be/{args.video_id}",
+                      "studio": f"https://studio.youtube.com/video/{args.video_id}/edit",
+                      "title": r.get("snippet", v["snippet"]).get("title"),
+                      "privacy": r.get("status", v["status"]).get("privacyStatus"),
+                      "publishAt": r.get("status", v["status"]).get("publishAt")}))
+
+
 def cmd_set_thumbnail(args) -> None:
     yt = youtube()
     out = {"id": args.video_id, "processing": wait_for_processing(yt, args.video_id, args.processing_timeout)}
@@ -291,6 +346,20 @@ def main() -> None:
     u.add_argument("--no-notify", action="store_true", help="don't notify subscribers")
     u.set_defaults(func=cmd_upload)
 
+    up = sub.add_parser("update", help="retitle, reschedule or unschedule an existing video or Short")
+    up.add_argument("video_id")
+    up.add_argument("--title")
+    dd = up.add_mutually_exclusive_group()
+    dd.add_argument("--description")
+    dd.add_argument("--description-file")
+    up.add_argument("--tags", help="comma-separated; replaces the current tags")
+    sched = up.add_mutually_exclusive_group()
+    sched.add_argument("--publish-at", type=parse_publish_at, help="new scheduled time (keeps it private until then)")
+    sched.add_argument("--unschedule", action="store_true", help="drop the schedule and keep the video private")
+    up.add_argument("--privacy", choices=["public", "unlisted", "private"],
+                    help="set visibility now (public/unlisted clears any schedule)")
+    up.set_defaults(func=cmd_update)
+
     t = sub.add_parser("set-thumbnail", help="set/replace the thumbnail of an existing video or Short")
     t.add_argument("video_id")
     t.add_argument("image")
@@ -302,6 +371,10 @@ def main() -> None:
         args.func(args)
     except HttpError as e:
         log(f"YouTube API error {e.resp.status}: {e.reason}")
+        if e.resp.status == 403 and "insufficient" in str(e).lower():
+            log("This token lacks a scope this command needs (update needs youtube.force-ssl). "
+                "Re-run `auth` locally, then `export-env`, and update the cloud secrets.")
+            sys.exit(2)
         if "quotaExceeded" in str(e) or "uploadLimitExceeded" in str(e):
             log("Daily upload quota/limit hit; try again tomorrow or request more quota.")
         sys.exit(1)
